@@ -7,7 +7,6 @@ const DEFAULTS = {
   knownItems: [],   // labels seen so far
   separate: true,
   groupMode: 'plugin', // 'none' | 'plugin' | 'single'
-  colorize: true,    // tint group titles / grouped items
 };
 
 // Dynamic labels (search commands such as 查询 “关键词”) would grow forever.
@@ -38,12 +37,7 @@ const STR = {
     groupNone: '平铺（现在的样子）',
     groupSingle: '全部收进「常用」子菜单',
     groupPlugin: '按来源插件分组',
-    colorize: '给分组上色',
-    colorizeDesc: '每个分组配一种颜色，长菜单里更好认。',
     pinnedGroup: '常用',
-    selfTest: '颜色自检',
-    selfTestDesc: '弹出一个三色测试菜单：如果它也没颜色，说明是主题 CSS 覆盖，而不是菜单渲染问题。',
-    selfTestBtn: '弹出测试菜单',
     others: '其他插件',
     pin: '添加命令到右键菜单',
     pinDesc: '勾选后出现在右键菜单最上方；这里列出 Obsidian 全部命令。',
@@ -64,12 +58,7 @@ const STR = {
     groupNone: 'Flat (current)',
     groupSingle: 'All inside one “Pinned” submenu',
     groupPlugin: 'Group by source plugin',
-    colorize: 'Colour the groups',
-    colorizeDesc: 'One colour per group makes a long menu easier to scan.',
     pinnedGroup: 'Pinned',
-    selfTest: 'Colour self-test',
-    selfTestDesc: 'Opens a three-colour test menu. If that one is grey too, a theme CSS rule is overriding it rather than the menu rendering.',
-    selfTestBtn: 'Open test menu',
     others: 'Other plugins',
     pin: 'Pin commands to the context menu',
     pinDesc: 'Checked commands appear at the top of the menu. All commands are listed.',
@@ -108,43 +97,6 @@ const labelOf = (it) => {
     /* private field changed: fall through */
   }
   return '';
-};
-
-// MenuItem exposes no colour API; tint the internal title element instead.
-// MenuItem exposes no colour API, and themes can override inline text colour,
-// so tint through a class + CSS variable (with inline colour as a fallback).
-const COLOR_STYLE_ID = 'right-click-menu-colors';
-const TINT_CSS = `
-.menu-item.rcm-tint > .menu-item-title { color: var(--rcm-color) !important; }
-.menu-item.rcm-tint > .menu-item-icon { color: var(--rcm-color) !important; }
-.menu-item.rcm-group > .menu-item-title { font-weight: 600 !important; }
-.menu .menu-item.rcm-tint { box-shadow: inset 3px 0 0 var(--rcm-color) !important; }
-`;
-
-const ensureTintCss = () => {
-  if (typeof document === 'undefined' || document.getElementById(COLOR_STYLE_ID)) return;
-  const style = document.createElement('style');
-  style.id = COLOR_STYLE_ID;
-  style.textContent = TINT_CSS;
-  document.head.appendChild(style);
-};
-
-const tint = (it, color, strong) => {
-  if (!color) return;
-  ensureTintCss();
-  try {
-    const title = titleElOf(it);
-    const row =
-      it.dom && it.dom.classList ? it.dom : title && title.parentElement ? title.parentElement : title;
-    if (row && row.style && row.classList) {
-      row.style.setProperty('--rcm-color', color);
-      row.classList.add('rcm-tint');
-      if (strong) row.classList.add('rcm-group');
-    }
-    if (title && title.style) title.style.color = color;
-  } catch (e) {
-    /* private field changed: skip colouring */
-  }
 };
 
 class MenuTab extends PluginSettingTab {
@@ -203,23 +155,6 @@ class MenuTab extends PluginSettingTab {
           })
       );
 
-    new Setting(el)
-      .setName(this.t('colorize'))
-      .setDesc(this.t('colorizeDesc'))
-      .addToggle((tog) =>
-        tog.setValue(this.plugin.settings.colorize).onChange((v) => {
-          this.plugin.settings.colorize = v;
-          this.plugin.queueSave();
-        })
-      );
-
-    new Setting(el)
-      .setName(this.t('selfTest'))
-      .setDesc(this.t('selfTestDesc'))
-      .addButton((b) =>
-        b.setButtonText(this.t('selfTestBtn')).onClick(() => this.testColors())
-      );
-
     const itemsBox = el.createDiv();
     this.styleBox(itemsBox);
     if (this.plugin.settings.knownItems.length === 0) {
@@ -252,35 +187,6 @@ class MenuTab extends PluginSettingTab {
       });
     el.appendChild(cmdBox);
     this.renderCommands(cmdBox);
-  }
-
-  // Opens a throwaway menu with three colours: if this one is grey, the issue is
-  // theming/CSS; if this one is coloured, the issue is in the real menu path.
-  testColors() {
-    const { Menu } = require('obsidian');
-    const menu = new Menu();
-    PALETTE.slice(0, 3).forEach((color, i) => {
-      menu.addItem((item) => {
-        item.setTitle(`色块测试 ${i + 1} / colour ${i + 1}`).setIcon('palette');
-        tint(item, color, i === 0);
-      });
-    });
-    menu.addItem((item) => {
-      item.setTitle('子菜单测试 / submenu').setIcon('chevron-right');
-      const sub = item.setSubmenu ? item.setSubmenu() : null;
-      tint(item, PALETTE[1], true);
-      if (sub && typeof sub.addItem === 'function') {
-        sub.addItem((child) => {
-          child.setTitle('子项 / child').setIcon('dot');
-          tint(child, PALETTE[1], false);
-        });
-      }
-    });
-    menu.addItem((item) => item.setTitle('— 分隔 —').setIcon('minus'));
-    const rect = { x: 320, y: 240, width: 0, height: 0 };
-    if (menu.showAtPosition) menu.showAtPosition(rect);
-    else menu.showAtMouseEvent({ clientX: 320, clientY: 240 });
-    console.info('[right-click-menu] colour self-test opened');
   }
 
   styleBox(box) {
@@ -379,6 +285,7 @@ module.exports = class RightClickMenu extends Plugin {
         if (!usable.length) return;
         if (this.settings.separate) menu.addSeparator();
         this.renderPinned(menu, usable);
+        setTimeout(() => this.dumpMenuDom(), 400);
       })
     );
 
@@ -447,14 +354,14 @@ module.exports = class RightClickMenu extends Plugin {
       this.renderPinnedUnsafe(menu, cmds);
     } catch (e) {
       console.warn('[right-click-menu] grouping failed, falling back to a flat list', e);
-      for (const cmd of cmds) this.addCommandItem(menu, cmd, null);
+      for (const cmd of cmds) this.addCommandItem(menu, cmd);
     }
   }
 
   renderPinnedUnsafe(menu, cmds) {
     const mode = this.settings.groupMode;
     if (mode === 'none') {
-      for (const cmd of cmds) this.addCommandItem(menu, cmd, null);
+      for (const cmd of cmds) this.addCommandItem(menu, cmd);
       return;
     }
 
@@ -470,16 +377,14 @@ module.exports = class RightClickMenu extends Plugin {
     for (const g of queue) {
       // A submenu holding a single command is just extra clicks.
       if (g.cmds.length === 1) {
-        this.addCommandItem(menu, g.cmds[0], this.tintOf(g.color));
+        this.addCommandItem(menu, g.cmds[0]);
         continue;
       }
       menu.addItem((item) => {
         item.setTitle(g.name).setIcon('chevron-right');
-        const head = this.tintOf(g.color);
-        tint(item, head, true);
         const sub = item.setSubmenu ? item.setSubmenu() : null;
         if (!sub) return;
-        for (const cmd of g.cmds) this.addCommandItem(sub, cmd, head);
+        for (const cmd of g.cmds) this.addCommandItem(sub, cmd);
       });
     }
   }
@@ -528,18 +433,13 @@ module.exports = class RightClickMenu extends Plugin {
     return dict[key] || STR.zh[key];
   }
 
-  tintOf(color) {
-    return this.settings.colorize === false ? null : color;
-  }
-
-  addCommandItem(menu, cmd, color) {
-    menu.addItem((item) => {
+  addCommandItem(menu, cmd) {
+    menu.addItem((item) =>
       item
         .setTitle(nameOf(cmd))
         .setIcon(cmd.icon || 'terminal')
-        .onClick(() => this.app.commands.executeCommandById(cmd.id));
-      tint(item, color, false);
-    });
+        .onClick(() => this.app.commands.executeCommandById(cmd.id))
+    );
   }
 
   // Menu events fire on every right-click; batch writes instead of one per item.
