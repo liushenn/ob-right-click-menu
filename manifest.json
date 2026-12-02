@@ -1,7 +1,7 @@
 {
   "id": "ob-right-click-menu",
   "name": "Right-click Menu",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "minAppVersion": "1.4.0",
   "description": "Choose which items appear in the editor right-click menu, and pin any command to it.",
   "author": "liushenn",
