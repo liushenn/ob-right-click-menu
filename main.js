@@ -41,6 +41,9 @@ const STR = {
     colorize: '给分组上色',
     colorizeDesc: '每个分组配一种颜色，长菜单里更好认。',
     pinnedGroup: '常用',
+    selfTest: '颜色自检',
+    selfTestDesc: '弹出一个三色测试菜单：如果它也没颜色，说明是主题 CSS 覆盖，而不是菜单渲染问题。',
+    selfTestBtn: '弹出测试菜单',
     others: '其他插件',
     pin: '添加命令到右键菜单',
     pinDesc: '勾选后出现在右键菜单最上方；这里列出 Obsidian 全部命令。',
@@ -64,6 +67,9 @@ const STR = {
     colorize: 'Colour the groups',
     colorizeDesc: 'One colour per group makes a long menu easier to scan.',
     pinnedGroup: 'Pinned',
+    selfTest: 'Colour self-test',
+    selfTestDesc: 'Opens a three-colour test menu. If that one is grey too, a theme CSS rule is overriding it rather than the menu rendering.',
+    selfTestBtn: 'Open test menu',
     others: 'Other plugins',
     pin: 'Pin commands to the context menu',
     pinDesc: 'Checked commands appear at the top of the menu. All commands are listed.',
@@ -112,6 +118,7 @@ const TINT_CSS = `
 .menu-item.rcm-tint > .menu-item-title { color: var(--rcm-color) !important; }
 .menu-item.rcm-tint > .menu-item-icon { color: var(--rcm-color) !important; }
 .menu-item.rcm-group > .menu-item-title { font-weight: 600 !important; }
+.menu .menu-item.rcm-tint { box-shadow: inset 3px 0 0 var(--rcm-color) !important; }
 `;
 
 const ensureTintCss = () => {
@@ -206,6 +213,13 @@ class MenuTab extends PluginSettingTab {
         })
       );
 
+    new Setting(el)
+      .setName(this.t('selfTest'))
+      .setDesc(this.t('selfTestDesc'))
+      .addButton((b) =>
+        b.setButtonText(this.t('selfTestBtn')).onClick(() => this.testColors())
+      );
+
     const itemsBox = el.createDiv();
     this.styleBox(itemsBox);
     if (this.plugin.settings.knownItems.length === 0) {
@@ -238,6 +252,35 @@ class MenuTab extends PluginSettingTab {
       });
     el.appendChild(cmdBox);
     this.renderCommands(cmdBox);
+  }
+
+  // Opens a throwaway menu with three colours: if this one is grey, the issue is
+  // theming/CSS; if this one is coloured, the issue is in the real menu path.
+  testColors() {
+    const { Menu } = require('obsidian');
+    const menu = new Menu();
+    PALETTE.slice(0, 3).forEach((color, i) => {
+      menu.addItem((item) => {
+        item.setTitle(`色块测试 ${i + 1} / colour ${i + 1}`).setIcon('palette');
+        tint(item, color, i === 0);
+      });
+    });
+    menu.addItem((item) => {
+      item.setTitle('子菜单测试 / submenu').setIcon('chevron-right');
+      const sub = item.setSubmenu ? item.setSubmenu() : null;
+      tint(item, PALETTE[1], true);
+      if (sub && typeof sub.addItem === 'function') {
+        sub.addItem((child) => {
+          child.setTitle('子项 / child').setIcon('dot');
+          tint(child, PALETTE[1], false);
+        });
+      }
+    });
+    menu.addItem((item) => item.setTitle('— 分隔 —').setIcon('minus'));
+    const rect = { x: 320, y: 240, width: 0, height: 0 };
+    if (menu.showAtPosition) menu.showAtPosition(rect);
+    else menu.showAtMouseEvent({ clientX: 320, clientY: 240 });
+    console.info('[right-click-menu] colour self-test opened');
   }
 
   styleBox(box) {
@@ -400,6 +443,15 @@ module.exports = class RightClickMenu extends Plugin {
 
   // Entry point: flat list, one submenu for everything, or one submenu per plugin.
   renderPinned(menu, cmds) {
+    try {
+      this.renderPinnedUnsafe(menu, cmds);
+    } catch (e) {
+      console.warn('[right-click-menu] grouping failed, falling back to a flat list', e);
+      for (const cmd of cmds) this.addCommandItem(menu, cmd, null);
+    }
+  }
+
+  renderPinnedUnsafe(menu, cmds) {
     const mode = this.settings.groupMode;
     if (mode === 'none') {
       for (const cmd of cmds) this.addCommandItem(menu, cmd, null);
