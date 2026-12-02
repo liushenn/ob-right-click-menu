@@ -79,11 +79,24 @@ const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim();
 
 // MenuItem keeps its title in an internal element; the field name has moved
 // around between Obsidian versions, so probe the known shapes defensively.
+const titleElOf = (it) => {
+  if (!it) return null;
+  const candidates = [
+    it.titleEl,
+    it.dom && it.dom.titleEl,
+    it.dom && it.dom.querySelector && it.dom.querySelector('.menu-item-title'),
+  ];
+  for (const el of candidates) {
+    if (el && typeof el.textContent === 'string') return el;
+  }
+  return null;
+};
+
 const labelOf = (it) => {
   if (!it) return '';
   try {
-    const el = it.titleEl || (it.dom && it.dom.titleEl);
-    if (el && typeof el.textContent === 'string') return norm(el.textContent);
+    const el = titleElOf(it);
+    if (el) return norm(el.textContent);
     if (typeof it.title === 'string') return norm(it.title);
   } catch (e) {
     /* private field changed: fall through */
@@ -92,13 +105,36 @@ const labelOf = (it) => {
 };
 
 // MenuItem exposes no colour API; tint the internal title element instead.
+// MenuItem exposes no colour API, and themes can override inline text colour,
+// so tint through a class + CSS variable (with inline colour as a fallback).
+const COLOR_STYLE_ID = 'right-click-menu-colors';
+const TINT_CSS = `
+.menu-item.rcm-tint > .menu-item-title { color: var(--rcm-color) !important; }
+.menu-item.rcm-tint > .menu-item-icon { color: var(--rcm-color) !important; }
+.menu-item.rcm-group > .menu-item-title { font-weight: 600 !important; }
+`;
+
+const ensureTintCss = () => {
+  if (typeof document === 'undefined' || document.getElementById(COLOR_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = COLOR_STYLE_ID;
+  style.textContent = TINT_CSS;
+  document.head.appendChild(style);
+};
+
 const tint = (it, color, strong) => {
   if (!color) return;
+  ensureTintCss();
   try {
-    const el = it.titleEl || (it.dom && it.dom.titleEl);
-    if (!el || !el.style) return;
-    el.style.color = color;
-    if (strong) el.style.fontWeight = '600';
+    const title = titleElOf(it);
+    const row =
+      it.dom && it.dom.classList ? it.dom : title && title.parentElement ? title.parentElement : title;
+    if (row && row.style && row.classList) {
+      row.style.setProperty('--rcm-color', color);
+      row.classList.add('rcm-tint');
+      if (strong) row.classList.add('rcm-group');
+    }
+    if (title && title.style) title.style.color = color;
   } catch (e) {
     /* private field changed: skip colouring */
   }
@@ -307,6 +343,8 @@ module.exports = class RightClickMenu extends Plugin {
   }
 
   onunload() {
+    const injected = typeof document !== 'undefined' && document.getElementById(COLOR_STYLE_ID);
+    if (injected) injected.remove();
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
