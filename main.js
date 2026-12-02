@@ -8,6 +8,10 @@ const DEFAULTS = {
   separate: true,
 };
 
+// Dynamic labels (search commands such as 查询 “关键词”) would grow forever.
+const MAX_KNOWN = 300;
+const isDynamic = (label) => label.length > 30 || /[“”"'「」『』]/.test(label);
+
 const STR = {
   zh: {
     title: '右键菜单',
@@ -19,7 +23,6 @@ const STR = {
     searchItems: '搜索菜单项…',
     pin: '添加命令到右键菜单',
     pinDesc: '勾选后出现在右键菜单最上方；这里列出 Obsidian 全部命令。',
-    searchCmds: '搜索命令名…',
     empty: '还没收集到菜单项，去正文里右键几次再回来',
     noItems: '没有匹配的菜单项',
     noCmds: '没有匹配的命令',
@@ -43,6 +46,20 @@ const STR = {
 
 const nameOf = (c) => (typeof c.name === 'function' ? c.name() : c.name);
 const norm = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+
+// MenuItem keeps its title in an internal element; the field name has moved
+// around between Obsidian versions, so probe the known shapes defensively.
+const labelOf = (it) => {
+  if (!it) return '';
+  try {
+    const el = it.titleEl || (it.dom && it.dom.titleEl);
+    if (el && typeof el.textContent === 'string') return norm(el.textContent);
+    if (typeof it.title === 'string') return norm(it.title);
+  } catch (e) {
+    /* private field changed: fall through */
+  }
+  return '';
+};
 
 class MenuTab extends PluginSettingTab {
   constructor(app, plugin) {
@@ -73,15 +90,15 @@ class MenuTab extends PluginSettingTab {
           .setValue(this.plugin.settings.lang)
           .onChange(async (v) => {
             this.plugin.settings.lang = v === 'en' ? 'en' : 'zh';
-            await this.plugin.saveSettings();
+            this.plugin.queueSave();
             this.display();
           })
       );
 
     new Setting(el).setName(this.t('separate')).addToggle((tog) =>
-      tog.setValue(this.plugin.settings.separate).onChange(async (v) => {
+      tog.setValue(this.plugin.settings.separate).onChange((v) => {
         this.plugin.settings.separate = v;
-        await this.plugin.saveSettings();
+        this.plugin.queueSave();
       })
     );
 
@@ -154,13 +171,14 @@ class MenuTab extends PluginSettingTab {
       box.createDiv({ cls: 'setting-item-description', text: this.t('noItems') });
       return;
     }
+    const hidden = new Set(s.hiddenItems);
     list.forEach((label) => {
       box.appendChild(
-        this.row(label, '', !s.hiddenItems.includes(label), async (on) => {
+        this.row(label, '', !hidden.has(label), (on) => {
           const i = s.hiddenItems.indexOf(label);
           if (!on && i < 0) s.hiddenItems.push(label);
           if (on && i >= 0) s.hiddenItems.splice(i, 1);
-          await this.plugin.saveSettings();
+          this.plugin.queueSave();
         })
       );
     });
@@ -180,11 +198,11 @@ class MenuTab extends PluginSettingTab {
     }
     all.forEach((c) => {
       box.appendChild(
-        this.row(c.name, c.id, pinned.includes(c.id), async (on) => {
+        this.row(c.name, c.id, pinned.includes(c.id), (on) => {
           const i = pinned.indexOf(c.id);
           if (on && i < 0) pinned.push(c.id);
           if (!on && i >= 0) pinned.splice(i, 1);
-          await this.plugin.saveSettings();
+          this.plugin.queueSave();
         })
       );
     });
@@ -198,6 +216,11 @@ module.exports = class RightClickMenu extends Plugin {
       if (!Array.isArray(this.settings[k])) this.settings[k] = [];
     }
     if (this.settings.lang !== 'en') this.settings.lang = 'zh';
+
+    // Drop dynamic labels captured by older versions so data.json stops growing.
+    this.settings.knownItems = this.settings.knownItems.filter((l) => !isDynamic(l));
+    this.settings.hiddenItems = this.settings.hiddenItems.filter((l) => !isDynamic(l));
+    this.saveTimer = null;
 
     this.registerEvent(
       this.app.workspace.on('editor-menu', (menu) => {
@@ -222,31 +245,67 @@ module.exports = class RightClickMenu extends Plugin {
     this.addSettingTab(new MenuTab(this.app, this));
   }
 
-  // Collect item labels and drop the hidden ones from menu.items (submenus too)
+  onunload() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      this.saveSettings();
+    }
+  }
+
+  // Collect item labels and drop the hidden ones from menu.items (submenus too).
   processMenu(menu) {
-    const hidden = this.settings.hiddenItems;
+    const hidden = new Set(this.settings.hiddenItems);
     const known = this.settings.knownItems;
     let changed = false;
 
-    const walk = (m) => {
-      if (!m || !Array.isArray(m.items)) return;
-      for (const it of m.items) {
-        if (!it) continue;
-        const label = it.titleEl ? norm(it.titleEl.textContent) : '';
-        if (label && !known.includes(label)) {
-          known.push(label);
-          changed = true;
-        }
-        if (it.submenu) walk(it.submenu);
-      }
-      m.items = m.items.filter((it) => {
-        const label = it && it.titleEl ? norm(it.titleEl.textContent) : '';
-        return !label || !hidden.includes(label);
-      });
+    const collect = (label) => {
+      if (!label || known.includes(label) || isDynamic(label)) return;
+      if (known.length >= MAX_KNOWN) return;
+      known.push(label);
+      changed = true;
     };
 
-    walk(menu);
-    if (changed) this.saveSettings();
+    // Returns the item count the submenu had before filtering, so an emptied
+    // submenu (all its children hidden) can be removed instead of left hollow.
+    const walk = (m) => {
+      if (!m || !Array.isArray(m.items)) return 0;
+      const before = m.items.length;
+      const kept = [];
+      for (const it of m.items) {
+        if (!it) continue;
+        if (it.submenu) {
+          const had = walk(it.submenu);
+          if (had > 0 && Array.isArray(it.submenu.items) && it.submenu.items.length === 0) {
+            const label = labelOf(it);
+            collect(label);
+            continue; // drop the now-empty submenu shell
+          }
+        }
+        const label = labelOf(it);
+        if (label) collect(label);
+        if (label && hidden.has(label)) continue;
+        kept.push(it);
+      }
+      m.items = kept;
+      return before;
+    };
+
+    try {
+      walk(menu);
+    } catch (e) {
+      console.error('[right-click-menu] failed to rewrite menu', e);
+    }
+    if (changed) this.queueSave();
+  }
+
+  // Menu events fire on every right-click; batch writes instead of one per item.
+  queueSave() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.saveSettings();
+    }, 800);
   }
 
   async saveSettings() {
