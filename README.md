@@ -16,6 +16,7 @@ Obsidian 的右键菜单会越用越长：自带的剪切/复制/粘贴/插入�
 | --- | --- |
 | **隐藏任意菜单项** | 编辑器右键菜单里出现过的每一项都会被自动收集——包括 Obsidian 自带的（剪切、复制、粘贴、插入…）、其他插件添加的，以及 `Track changes ▸` 这类子菜单。取消勾选即从菜单中移除。 |
 | **固定任意命令** | 可搜索 Obsidian 和所有已装插件注册的命令。勾选后追加到右键菜单最上方。 |
+| **分组 + 配色** | 固定的命令默认按来源插件收进子菜单（`Obsidian ▸`、`QuickAdd ▸`、`其他插件 ▸`），一组一个颜色，右键菜单不再是一长列。可在设置里改为「全部收进一个常用子菜单」或恢复平铺。 |
 | **自定义分隔线** | 让固定的命令和原生菜单项在视觉上分开。 |
 | **中英双语界面** | 设置页可切换中文 / English。 |
 
@@ -35,6 +36,7 @@ Obsidian 的右键菜单会越用越长：自带的剪切/复制/粘贴/插入�
 - 菜单项按**显示文字**匹配，跟随 Obsidian 界面语言。切换应用语言后，文字变了，需要重新收集并重新隐藏。
 - 列表只在真正用过菜单时才增长，插件不会在后台扫描。
 - 隐藏只影响右键菜单本身；对应命令仍可通过命令面板和快捷键使用。
+- 分组按命令 id 的插件前缀自动归类，不需要手工维护；少于 3 个散项时保持平铺，避免为一条命令多套一层菜单。
 
 ## 安装
 
@@ -59,6 +61,7 @@ Obsidian's right-click menu keeps growing: built-in items, items added by plugin
 | --- | --- |
 | **Hide any menu item** | Every item that appears in the editor context menu is collected automatically — Obsidian's built-in items (Cut, Copy, Paste, Insert…), items added by other plugins, and submenus such as `Track changes ▸`. Uncheck an item and it disappears. |
 | **Pin any command** | Searches all commands from Obsidian and every installed plugin. Checked commands are appended to the top of the right-click menu. |
+| **Groups with colours** | Pinned commands are folded into per-plugin submenus (`Obsidian ▸`, `QuickAdd ▸`, `Other plugins ▸`), one colour each, so the menu stays short. Switch to a single *Pinned* submenu or back to a flat list in the settings. |
 | **Separator toggle** | Keeps pinned commands visually separated from the native items. |
 | **Bilingual UI** | 中文 / English, switchable in the settings tab. |
 

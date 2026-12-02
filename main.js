@@ -6,11 +6,23 @@ const DEFAULTS = {
   hiddenItems: [],  // menu item labels to hide
   knownItems: [],   // labels seen so far
   separate: true,
+  groupMode: 'plugin', // 'none' | 'plugin' | 'single'
+  colorize: true,    // tint group titles / grouped items
 };
 
 // Dynamic labels (search commands such as 查询 “关键词”) would grow forever.
 const MAX_KNOWN = 300;
 const isDynamic = (label) => label.length > 30 || /[“”"'「」『』]/.test(label);
+
+// Group colours need to read on both light and dark themes.
+const PALETTE = ['#7c9cff', '#5ec8a1', '#e0a35c', '#d68fc4', '#9aa7ff', '#c9b56b', '#8fd0e8'];
+const CORE_IDS = new Set([
+  'app', 'editor', 'workspace', 'file-explorer', 'global-search', 'switcher', 'graph',
+  'backlink', 'outgoing-link', 'tag', 'tag-pane', 'page-preview', 'note-composer', 'command-palette',
+  'markdown', 'file-recovery', 'bookmarks', 'outline', 'word-count', 'daily-notes',
+  'templates', 'random-note', 'zk-prefixer', 'audio-recorder', 'slash-command', 'canvas',
+  'properties', 'sync', 'theme', 'mobile', 'bases',
+]);
 
 const STR = {
   zh: {
@@ -21,6 +33,15 @@ const STR = {
     hide: '隐藏右键菜单项',
     hideDesc: (n) => `已收集 ${n} 项 · 勾选 = 显示，取消 = 移除`,
     searchItems: '搜索菜单项…',
+    group: '固定命令的排列方式',
+    groupDesc: '分组后命令收进子菜单，右键菜单不再是一长列。',
+    groupNone: '平铺（现在的样子）',
+    groupSingle: '全部收进「常用」子菜单',
+    groupPlugin: '按来源插件分组',
+    colorize: '给分组上色',
+    colorizeDesc: '每个分组配一种颜色，长菜单里更好认。',
+    pinnedGroup: '常用',
+    others: '其他插件',
     pin: '添加命令到右键菜单',
     pinDesc: '勾选后出现在右键菜单最上方；这里列出 Obsidian 全部命令。',
     empty: '还没收集到菜单项，去正文里右键几次再回来',
@@ -35,6 +56,15 @@ const STR = {
     hide: 'Hide menu items',
     hideDesc: (n) => `Collected ${n} · checked = shown, unchecked = removed`,
     searchItems: 'Search menu items…',
+    group: 'Layout of pinned commands',
+    groupDesc: 'Grouped commands move into submenus, so the menu stays one short list.',
+    groupNone: 'Flat (current)',
+    groupSingle: 'All inside one “Pinned” submenu',
+    groupPlugin: 'Group by source plugin',
+    colorize: 'Colour the groups',
+    colorizeDesc: 'One colour per group makes a long menu easier to scan.',
+    pinnedGroup: 'Pinned',
+    others: 'Other plugins',
     pin: 'Pin commands to the context menu',
     pinDesc: 'Checked commands appear at the top of the menu. All commands are listed.',
     searchCmds: 'Search commands…',
@@ -59,6 +89,19 @@ const labelOf = (it) => {
     /* private field changed: fall through */
   }
   return '';
+};
+
+// MenuItem exposes no colour API; tint the internal title element instead.
+const tint = (it, color, strong) => {
+  if (!color) return;
+  try {
+    const el = it.titleEl || (it.dom && it.dom.titleEl);
+    if (!el || !el.style) return;
+    el.style.color = color;
+    if (strong) el.style.fontWeight = '600';
+  } catch (e) {
+    /* private field changed: skip colouring */
+  }
 };
 
 class MenuTab extends PluginSettingTab {
@@ -101,6 +144,31 @@ class MenuTab extends PluginSettingTab {
         this.plugin.queueSave();
       })
     );
+
+    new Setting(el)
+      .setName(this.t('group'))
+      .setDesc(this.t('groupDesc'))
+      .addDropdown((d) =>
+        d
+          .addOption('none', this.t('groupNone'))
+          .addOption('single', this.t('groupSingle'))
+          .addOption('plugin', this.t('groupPlugin'))
+          .setValue(this.plugin.settings.groupMode)
+          .onChange((v) => {
+            this.plugin.settings.groupMode = ['single', 'plugin'].includes(v) ? v : 'none';
+            this.plugin.queueSave();
+          })
+      );
+
+    new Setting(el)
+      .setName(this.t('colorize'))
+      .setDesc(this.t('colorizeDesc'))
+      .addToggle((tog) =>
+        tog.setValue(this.plugin.settings.colorize).onChange((v) => {
+          this.plugin.settings.colorize = v;
+          this.plugin.queueSave();
+        })
+      );
 
     const itemsBox = el.createDiv();
     this.styleBox(itemsBox);
@@ -231,14 +299,7 @@ module.exports = class RightClickMenu extends Plugin {
           .filter(Boolean);
         if (!usable.length) return;
         if (this.settings.separate) menu.addSeparator();
-        for (const cmd of usable) {
-          menu.addItem((item) =>
-            item
-              .setTitle(nameOf(cmd))
-              .setIcon(cmd.icon || 'terminal')
-              .onClick(() => this.app.commands.executeCommandById(cmd.id))
-          );
-        }
+        this.renderPinned(menu, usable);
       })
     );
 
@@ -299,9 +360,100 @@ module.exports = class RightClickMenu extends Plugin {
     if (changed) this.queueSave();
   }
 
+  // Entry point: flat list, one submenu for everything, or one submenu per plugin.
+  renderPinned(menu, cmds) {
+    const mode = this.settings.groupMode;
+    if (mode === 'none') {
+      for (const cmd of cmds) this.addCommandItem(menu, cmd, null);
+      return;
+    }
+
+    const groups = this.buildGroups(cmds, mode);
+    // Scattered one-command plugins would just recreate a long flat list.
+    const singles = mode === 'plugin' ? groups.filter((g) => g.cmds.length === 1) : [];
+    const rest = singles.length >= 3 ? singles.map((g) => g.cmds[0]) : [];
+    const queue = singles.length >= 3 ? groups.filter((g) => g.cmds.length > 1) : groups;
+    if (rest.length) {
+      queue.push({ name: this.label('others'), cmds: rest, color: PALETTE[1] });
+    }
+
+    for (const g of queue) {
+      // A submenu holding a single command is just extra clicks.
+      if (g.cmds.length === 1) {
+        this.addCommandItem(menu, g.cmds[0], this.tintOf(g.color));
+        continue;
+      }
+      menu.addItem((item) => {
+        item.setTitle(g.name).setIcon('chevron-right');
+        const head = this.tintOf(g.color);
+        tint(item, head, true);
+        const sub = item.setSubmenu ? item.setSubmenu() : null;
+        if (!sub) return;
+        for (const cmd of g.cmds) this.addCommandItem(sub, cmd, head);
+      });
+    }
+  }
+
+  buildGroups(cmds, mode) {
+    if (mode === 'single') {
+      return [{ name: this.label('pinnedGroup'), cmds, color: PALETTE[0] }];
+    }
+    // Group by the id prefix, which is the owning plugin id (editor:, quickadd:, …).
+    const order = [];
+    const byOwner = new Map();
+    for (const cmd of cmds) {
+      const owner = this.ownerOf(cmd.id);
+      const key = CORE_IDS.has(owner) ? 'core' : owner;
+      if (!byOwner.has(key)) {
+        byOwner.set(key, []);
+        order.push(key);
+      }
+      byOwner.get(key).push(cmd);
+    }
+    return order.map((owner, i) => ({
+      name: this.ownerLabel(owner),
+      cmds: byOwner.get(owner),
+      color: PALETTE[i % PALETTE.length],
+    }));
+  }
+
+  ownerOf(id) {
+    const i = String(id || '').indexOf(':');
+    return i > 0 ? id.slice(0, i) : 'app';
+  }
+
+  ownerLabel(owner) {
+    if (owner === 'core' || CORE_IDS.has(owner)) return 'Obsidian';
+    try {
+      const manifest = this.app.plugins && this.app.plugins.manifests && this.app.plugins.manifests[owner];
+      if (manifest && manifest.name) return manifest.name;
+    } catch (e) {
+      /* private registry changed: fall back to the raw id */
+    }
+    return owner;
+  }
+
+  label(key) {
+    const dict = STR[this.settings.lang] || STR.zh;
+    return dict[key] || STR.zh[key];
+  }
+
+  tintOf(color) {
+    return this.settings.colorize === false ? null : color;
+  }
+
+  addCommandItem(menu, cmd, color) {
+    menu.addItem((item) => {
+      item
+        .setTitle(nameOf(cmd))
+        .setIcon(cmd.icon || 'terminal')
+        .onClick(() => this.app.commands.executeCommandById(cmd.id));
+      tint(item, color, false);
+    });
+  }
+
   // Menu events fire on every right-click; batch writes instead of one per item.
-  queueSave() {
-    if (this.saveTimer) return;
+  queueSave() {    if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       this.saveSettings();
